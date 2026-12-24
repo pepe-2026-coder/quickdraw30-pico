@@ -12,7 +12,8 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import java.util.concurrent.atomic.AtomicReferenceArray
 
-data class Standing(val entries: List<String> = emptyList(), val note: String = "")
+data class Entry(val name:String, val points:Int, val accuracy:Int, val mine:Boolean=false)
+data class Standing(val entries: List<Entry> = emptyList(), val note: String = "")
 
 class Scores(ctx: Context) {
     private val store=ctx.getSharedPreferences("range",Context.MODE_PRIVATE)
@@ -25,20 +26,46 @@ class Scores(ctx: Context) {
     private var ticket:String?=null
     private var ticketRound=0L
     private var round=0L
-    val tag="射手 "+key.take(8).uppercase()
-    var online=store.getBoolean("online",false) && !BuildConfig.SHOWCASE
+    private val tag=key.take(8).uppercase()
+    var username=store.getString("username",null)?.takeIf(::validName) ?: ("射手"+tag.take(4))
+        private set
+    // A previous opt-in to anonymous scores doesn't publish the new nickname.
+    var online=store.getBoolean("rings.online",false) && !BuildConfig.SHOWCASE
         private set
     private val global=AtomicReferenceArray(Array(2) { Standing() })
     private val pending=BooleanArray(2)
-    private fun local(m: Mode)=store.getString(m.name,"").orEmpty().split(";").filter { it.contains('|') }
-    fun best(m: Mode)=local(m).firstOrNull()?.substringAfter('|')?.toIntOrNull() ?: 0
-    fun rows(m:Mode)=local(m)
+    private fun localKey(m:Mode)="rank."+m.name
+    fun rows(m:Mode)=store.getString(localKey(m),"").orEmpty().split(";").mapNotNull {
+        val parts=it.split('|')
+        if(parts.size!=3)return@mapNotNull null
+        Entry(parts[0],parts[1].toIntOrNull() ?: return@mapNotNull null,
+            parts[2].toIntOrNull() ?: return@mapNotNull null)
+    }
+    fun best(m:Mode)=rows(m).firstOrNull()?.points ?: 0
     fun standings(m:Mode)=global.get(m.ordinal)
     fun toggle(m:Mode) {
         if(BuildConfig.SHOWCASE)return
         online=!online
-        store.edit().putBoolean("online",online).apply()
-        if(online) read(m)
+        store.edit().putBoolean("rings.online",online).apply()
+        if(online) syncName(m)
+    }
+    fun rename(value:String,m:Mode) {
+        require(validName(value))
+        username=value
+        if(BuildConfig.SHOWCASE)return
+        store.edit().putString("username",value).apply()
+        if(online)syncName(m)
+    }
+    private fun syncName(m:Mode) {
+        val name=username
+        global.set(m.ordinal,Standing(note="更新中"))
+        work.execute {
+            val board=try {
+                check(rpc("ring_name",JSONObject().put("who",key).put("nickname",name)).trim()=="true")
+                Standing(fetch(m))
+            } catch (_:Exception) { Standing(note="未同步") }
+            global.set(m.ordinal,board)
+        }
     }
     private fun rpc(name:String,body:JSONObject):String {
         val http=URL(endpoint+"range_"+name).openConnection() as HttpsURLConnection
@@ -55,11 +82,11 @@ class Scores(ctx: Context) {
             http.inputStream.bufferedReader().use { it.readText() }
         } finally { http.disconnect() }
     }
-    private fun fetch(m: Mode):List<String> {
-        val json=JSONArray(rpc("top", JSONObject().put("kind",m.ordinal)))
+    private fun fetch(m: Mode):List<Entry> {
+        val json=JSONArray(rpc("rank_top", JSONObject().put("kind",m.ordinal)))
         val rows=List(minOf(5,json.length())) { i ->
             val row=json.getJSONObject(i)
-            row.getString("tag").take(8)+"|"+row.getInt("hits")
+            Entry(row.getString("nickname").take(8),row.getInt("points"),row.getInt("accuracy"),row.getString("tag")==tag)
         }
         Log.i("Range30","Leaderboard loaded: "+m)
         return rows
@@ -90,9 +117,11 @@ class Scores(ctx: Context) {
             } catch (_: Exception) { null }
         }
     }
-    fun save(m:Mode,r:Record) {
-        val entries=(local(m)+("命中 "+r.accuracy+"%|"+r.hits)).sortedByDescending { it.substringAfter('|').toInt() }.take(5)
-        store.edit().putString(m.name,entries.joinToString(";")).apply()
+    fun save(m:Mode,r:Record,tally:IntArray) {
+        val name=username
+        val entries=(rows(m)+Entry(name,r.ranked,r.basisPoints))
+            .sortedWith(compareByDescending<Entry>{ it.points }.thenByDescending { it.accuracy }).take(5)
+        store.edit().putString(localKey(m),entries.joinToString(";") { it.name+"|"+it.points+"|"+it.accuracy }).apply()
         if(!online) { read(m,true); return }
         global.set(m.ordinal,Standing(note="提交中"))
         val current=round
@@ -100,8 +129,8 @@ class Scores(ctx: Context) {
             val posted=try {
                 check(ticketRound==current && ticket!=null)
                 val payload=JSONObject().put("who",key).put("kind",m.ordinal).put("ticket",ticket)
-                    .put("points",r.hits).put("fired",r.shots)
-                rpc("finish",payload).trim()=="true"
+                    .put("nickname",name).put("tally",JSONArray((tally+r.explosions).toList())).put("fired",r.shots)
+                rpc("ring_finish",payload).trim()=="true"
             } catch (_: Exception) { false }
             val next=try {
                 Standing(fetch(m),if(posted) "" else "未上传")

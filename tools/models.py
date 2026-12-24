@@ -97,15 +97,17 @@ def plate():
     pts=[(64,824),(0,760),(0,296),(104,208),(156,208),(156,48),(204,0)]
     pts+= [(512-x,y) for x,y in reversed(pts)]
     for wd,col in [(25,'#d4ded4'),(10,'#fb672c')]:d.line(pts+[pts[0]],fill=col,width=wd,joint='curve')
-    for cx,cy,r in ((256,115,59),(256,479,209)):
-        for i in range(1,5):
-            w=r*i/4
-            d.ellipse((cx-w,cy-w,cx+w,cy+w),outline='#dfe6dd',width=3,fill='#ff5121' if i==1 else None)
-    for i in range(4):
-        l=i*pi/2
-        for radius in (77,160,215):
-            d.line([(256+cos(l)*t,479+sin(l)*t) for t in (radius-12,radius+12)],fill='#eae8d7',width=4)
-    label(d,(256,741),'T   /   30',36,'#cad2c6','bahnschrift')
+    # Pixel coordinates and radii match Plate.zoneAt in Match.kt.
+    for cy,step,values,accent in ((115,19,(15,12,8,5),'#ffcf43'),(479,52,(10,6,4,2),'#ff642e')):
+        for i in range(4,0,-1):
+            r=step*i
+            fill=(accent,'#693922' if step==52 else '#795422','#324551','#192931')[i-1]
+            d.ellipse((256-r,cy-r,256+r,cy+r),outline='#eef5ea',width=2 if step==19 else 4,fill=fill)
+            if i>1 and step==52:
+                for side in [-1,1]:
+                    label(d,(256+side*(r-26),cy-1),str(values[i-1]),29,'#f7f1d8')
+        label(d,(256,cy-1),str(values[0]),22 if step==19 else 53,'#121d20')
+    label(d,(256,739),'2   /   4   /   6   /   10',31,'#fcd0ab','bahnschrift')
     model.mat('face',pic=img)
     model.prism('859499',(0,0,-.019),[((x-256)/800,(424-y)/800) for x,y in pts],.038,front='face')
     model.box('222b30',(0,-.53,-.035),(.36,.06,.12))
@@ -295,18 +297,51 @@ def pistol():
     label(d,(192,31),'Q S Z  -  9 2     /     9 × 1 9',27,'#c4cbcb','bahnschrift')
     m.panel(m.mat('stamp',pic=mark),(-.0141,.06,-.061),.043,.007,rot(1,-pi/2))
     m.write('slide')
-def effects():
+def reward(points):
     m=Model()
     im=Image.new('RGBA',(384,240),(0,0,0,0))
     d=ImageDraw.Draw(im)
+    accent='#ff3c31' if points<0 else ('#ffca39' if points>=10 else ('#6ae8d2' if points>=5 else '#ff7137'))
     d.polygon([(50,44),(358,44),(319,204),(12,204)],fill='#0b141df5')
-    d.polygon([(40,44),(57,44),(20,204),(3,204)],fill='#ff6426')
-    d.polygon([(346,46),(373,46),(334,204),(307,204)],fill='#ff6426')
-    d.rectangle((79,106,175,134),fill='#ff712f')
-    d.rectangle((113,72,141,168),fill='#ff712f')
-    label(d,(237,110),'1',169,'#fffff6')
+    d.polygon([(40,44),(57,44),(20,204),(3,204)],fill=accent)
+    d.polygon([(346,46),(373,46),(334,204),(307,204)],fill=accent)
+    d.rectangle((65,111,141,133),fill=accent)
+    if points>0:d.rectangle((92,84,114,160),fill=accent)
+    label(d,(231,114),str(abs(points)),143 if abs(points)>=10 else 160,accent if abs(points)>=10 else '#fffff6')
     m.panel(m.mat('reward',pic=im),(0,0,0),.41,.256)
-    m.write('reward')
+    m.write('penalty' if points<0 else ('reward' if points==1 else 'reward'+str(points)))
+
+def timebomb():
+    reward(-10)
+    # A translucent pulse behind the silhouette keeps the scoring rings clear.
+    m=Model()
+    y,x=np.mgrid[-1:1:384j,-1:1:288j]
+    falloff=np.exp(-5.8*(x**4+y**4))
+    im=Image.new('RGBA',(288,384),'#ff1205')
+    im.putalpha(Image.fromarray((falloff*247).astype('uint8')))
+    m.panel(m.mat('redlight',pic=im),(0,0,-.06),1.26,1.82)
+    for side in (-1,1):
+        for v in (-1,1):
+            m.box('ff3623',(.365*side,v*.33,0),(.028,.24,.022))
+            m.box('ff3623',(.31*side,v*.45,0),(.138,.028,.022))
+    m.prism('ff2816',(0,.69,0),[(0,.146),(-.144,-.092),(.144,-.092)],.025)
+    m.box('fff4ce',(0,.705,.015),(.031,.088,.015))
+    m.box('fff4ce',(0,.638,.015),(.031,.031,.015))
+    m.write('alarm')
+    m=Model()
+    m.prism('ff5b1e',(0,0,0),[(-.114,-.085),(.034,-.103),(.088,.018),(.035,.065),(.046,.143),(-.096,.087)],.021,front='323a40')
+    m.write('shard')
+    m=Model()
+    y,x=np.mgrid[-1:1:256j,-1:1:256j]
+    t=np.arctan2(y,x)
+    r=np.sqrt(x*x+y*y)*(1+.19*np.sin(8*t)+.08*np.sin(17*t))
+    glow=np.exp(-7*r*r)
+    arr=np.stack([255+0*r,34+221*np.minimum(1,glow*1.7),9+228*glow**3,255*np.minimum(1,glow*2)],axis=2)
+    m.panel(m.mat('fireball',pic=Image.fromarray(arr.astype('uint8'))),(0,0,0),1.48,1.48)
+    m.write('burst')
+
+def effects():
+    for n in (1,2,4,5,6,8,10,12,15):reward(n)
     m=Model()
     for i in range(4):
         angle=pi*(i*.5+.25)
@@ -339,5 +374,5 @@ def effects():
     for i in range(3):m.panel('mist',(.024*i,.025*i,0),.14,.14,rot(1,pi*i/3))
     m.write('smoke')
 if __name__=='__main__':
-    hall(); plate(); pistol(); effects()
+    hall(); plate(); pistol(); effects(); timebomb()
 

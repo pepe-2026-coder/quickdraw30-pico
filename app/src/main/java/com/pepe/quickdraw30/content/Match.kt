@@ -3,6 +3,13 @@ package com.pepe.quickdraw30.content
 import kotlin.math.abs
 import kotlin.random.Random
 
+// Order is also the wire format of the nine-bin histogram in backend/rings.sql.
+enum class Zone(val points: Int) {
+    PLATE(1), BODY_OUTER(2), BODY_MIDDLE(4), BODY_INNER(6), BODY_CENTER(10),
+    HEAD_OUTER(5), HEAD_MIDDLE(8), HEAD_INNER(12), HEAD_CENTER(15);
+    val center get() = this==HEAD_CENTER || this==BODY_CENTER
+}
+
 data class V(val x: Float, val y: Float, val z: Float) {
     operator fun plus(b: V) = V(x+b.x, y+b.y, z+b.z)
     operator fun minus(b: V) = V(x-b.x, y-b.y, z-b.z)
@@ -19,11 +26,28 @@ data class Plate(val lane: Int, val pos: V, val tier: Int) {
             y < -.50f || y > .53f -> 0f
             y < -.42f -> .24f + (y+.50f)
             y < .16f -> .32f
-            y < .27f -> .32f - (y-.16f)*1.18f
+            y < .27f -> .32f - (y-.16f)*(.13f/.11f)
             y < .47f -> .125f
             else -> .125f - (y-.47f)
         }
         return x < width
+    }
+
+    // The front face in tools/models.py uses 800 pixels per metre. The
+    // printed lines are part of the higher ring, including the bullseye.
+    fun zoneAt(v: V): Zone? {
+        if (!contains(v)) return null
+        val x=(v.x-pos.x)*800f
+        val y=424f-(v.y-pos.y)*800f
+        val head=y<208f
+        val dy=y-if(head) 115f else 479f
+        val step=if(head) 19f else 52f
+        val r2=x*x+dy*dy
+        for (i in 1..4) {
+            val r=step*i+.001f
+            if(r2<=r*r) return Zone.entries[(if(head) 9 else 5)-i]
+        }
+        return Zone.PLATE
     }
 }
 
@@ -55,15 +79,27 @@ data class Ray(val start: V, val dir: V) {
     fun atZ(z: Float) = if (dir.z < -.001f && z < start.z) (z-start.z)/dir.z else Float.POSITIVE_INFINITY
     fun point(t: Float) = start + dir*t
 }
-data class Contact(val distance: Float, val plate: Plate?)
+data class Contact(val distance: Float, val plate: Plate?, val zone: Zone?=null)
 enum class Phase { READY, COUNT, LIVE, RESULT }
 enum class Mode(val title: String) { SINGLE("单枪"), DUAL("双枪") }
-data class Record(val hits: Int, val shots: Int) {
-    val accuracy get() = if (shots == 0) 0 else (100f*hits/shots + .5f).toInt()
+data class Record(val hits: Int, val shots: Int, val points:Int=0, val centers:Int=0, val explosions:Int=0) {
+    // Multiply before dividing. Both client and SQL round the final product
+    // once, without substituting the UI's rounded percentage.
+    private fun weighted(n:Int)=if(shots==0) 0 else (n*hits+shots/2)/shots
+    val accuracy get()=weighted(100)
+    val basisPoints get()=weighted(10_000)
+    val deduction get()=explosions*Match.COST
+    val ranked get()=(weighted(points)-deduction).coerceAtLeast(0)
 }
 
 class Match {
-    companion object { const val DURATION = 30_000L; const val COOLDOWN = 95L }
+    companion object {
+        const val DURATION = 30_000L
+        const val COOLDOWN = 95L
+        const val TTL = 6000L
+        const val WARNING = 2000L
+        const val COST = 10
+    }
     var phase = Phase.READY
         private set
     var mode = Mode.SINGLE
@@ -72,6 +108,9 @@ class Match {
         private set
     private var deck = Deck(0)
     val plates = Array(4) { deck.next(it) }
+    private val deadline=LongArray(4)
+    var explosions=0
+        private set
     private val lastShot = longArrayOf(-1000L,-1000L)
     var start = 0L
         private set
@@ -79,7 +118,11 @@ class Match {
         private set
     var shots = 0
         private set
-    val record get() = Record(hits,shots)
+    private val counts=IntArray(Zone.entries.size)
+    val histogram get()=counts.copyOf()
+    var points=0
+        private set
+    val record get() = Record(hits,shots,points,counts[Zone.HEAD_CENTER.ordinal]+counts[Zone.BODY_CENTER.ordinal],explosions)
 
     fun ready() { phase = Phase.READY }
     fun arm(now: Long, newMode: Mode, mainHand: Int, seed: Long) {
@@ -89,13 +132,35 @@ class Match {
         start = now + 3000
         deck = Deck(seed)
         for (i in plates.indices) plates[i] = deck.next(i)
+        deadline.fill(start+TTL)
+        explosions=0
         hits = 0
         shots = 0
+        points=0
+        counts.fill(0)
         lastShot.fill(start-COOLDOWN)
     }
-    fun tick(now: Long) {
+    fun warningMs(lane:Int,now:Long):Long {
+        if(phase!=Phase.LIVE || deadline[lane]>=start+DURATION) return 0L
+        val left=deadline[lane]-now
+        return if(left in 1L..WARNING) left else 0L
+    }
+    private fun replace(lane:Int,now:Long) {
+        plates[lane]=deck.next(lane)
+        deadline[lane]=now+TTL
+    }
+    fun tick(now: Long, expired:(Plate)->Unit={}) {
         if (phase == Phase.COUNT && now >= start) phase = Phase.LIVE
-        if (phase == Phase.LIVE && now >= start+DURATION) phase = Phase.RESULT
+        if (phase != Phase.LIVE) return
+        // The round is half-open. An expiry exactly on the final horn is free.
+        val through=minOf(now,start+DURATION-1)
+        for(i in plates.indices) while(deadline[i]<=through) {
+            val old=plates[i]
+            replace(i,deadline[i])
+            explosions++
+            expired(old)
+        }
+        if (now >= start+DURATION) phase = Phase.RESULT
     }
     fun trace(ray: Ray): Contact {
         fun edge(p: Float, d: Float, lo: Float, hi: Float) =
@@ -120,8 +185,12 @@ class Match {
         shots++
         val contact = trace(ray)
         contact.plate?.let {
-            plates[it.lane] = deck.next(it.lane)
+            val zone=checkNotNull(it.zoneAt(ray.point(contact.distance)))
+            counts[zone.ordinal]++
+            points+=zone.points
+            replace(it.lane,now)
             hits++
+            return contact.copy(zone=zone)
         }
         return contact
     }

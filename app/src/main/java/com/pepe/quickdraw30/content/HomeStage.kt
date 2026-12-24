@@ -16,6 +16,7 @@ import com.pico.spatial.tracking.controller.*
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.platform.*
+import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.*
@@ -38,9 +39,15 @@ private val front=V(0f,0f,-1f)
 private val panelPos=V(0f,.015f,-2.55f)
 private const val PANEL=1.96f
 private const val REPORT_SCALE=1.23f
+private val Zone.assetName get()=if(points==1) "reward" else "reward"+points
 
 @Composable
 fun HomeStage() {
+    val arms=LocalStageUpperLimbRenderModelManager.current
+    LaunchedEffect(arms) {
+        val result=arms.setUpperLimbRenderMode(UpperLimbRenderMode.Hidden)
+        Log.i("Range30","Upper limbs hidden: "+result)
+    }
     val context=LocalContext.current.applicationContext
     val haptic=LocalHandControllerHaptic.current
     val units=LocalPhysicalLengthConverter.current
@@ -72,6 +79,8 @@ private class Weapon(parent:Entity,side:Int,model:(String)->Entity) {
     var ray=Ray(zero,front)
     var rot=Quat.identity()
     var origin=zero
+    var echoAt=0L
+    var echoCenter=false
     init {
         listOf(model("frame"),slide,flash,smoke,laser,dot).forEach { pivot.addChild(it) }
     }
@@ -89,9 +98,10 @@ private class Weapon(parent:Entity,side:Int,model:(String)->Entity) {
         if(t<.34f)smoke.place(V(-.08f*t,.066f+t*.45f,-.16f-t*.4f),null,.4f+1.8f*t)
         ray=Ray(origin+rot.turn(V(0f,.017f,-.124f)),rot.turn(front))
     }
-    fun beam(distance:Float) {
+    fun beam(distance:Float,precise:Boolean) {
         laser.tr.setPosition(Vector3(0f,.017f,-.124f)).setScaleVector(Vector3(1f,1f,distance))
-        dot.place(V(0f,.017f,-.124f-distance+.018f),null,(distance*.19f).coerceIn(.34f,1.35f))
+        val radius=if(precise) (distance*.083f).coerceIn(.35f,.59f) else (distance*.19f).coerceIn(.34f,1.35f)
+        dot.place(V(0f,.017f,-.124f-distance+.012f),null,radius)
     }
 }
 
@@ -100,7 +110,8 @@ private class Debris(item:(String)->Entity) {
     private val sparks=item("sparks")
     private val brass=item("case")
     private val white=item("white")
-    private val plus=item("reward")
+    private val rewards=Zone.entries.map { item(it.assetName).apply { enabled=false } }
+    private var plus=rewards.first()
     private val marker=item("marker")
     var at=-5000L
     var plate:Plate?=null
@@ -111,6 +122,8 @@ private class Debris(item:(String)->Entity) {
     fun start(now:Long,side:Int,w:Weapon,c:Contact) {
         at=now
         plate=c.plate
+        plus.show(false)
+        c.zone?.let { plus=rewards[it.ordinal] }
         impact=w.ray.point(c.distance)
         origin=w.origin+w.rot.turn(V(.01f,.065f,-.04f))
         speed=w.rot.turn(V(if(side==0)-1.5f else 1.5f,1.67f,.24f))
@@ -150,6 +163,42 @@ private class Debris(item:(String)->Entity) {
     }
 }
 
+// One per lane. These are visual fragments only and never enter the ray test.
+private class Blast(item:(String)->Entity) {
+    private val core=item("burst")
+    private val smoke=item("smoke")
+    private val sparks=item("sparks")
+    private val penalty=item("penalty")
+    private val fragments=Array(8) { item("shard") }
+    private var start=-1L
+    private var p=zero
+    init { (listOf(core,smoke,sparks,penalty)+fragments).forEach { it.enabled=false } }
+    fun trigger(now:Long,position:V) { start=now; p=position }
+    fun animate(now:Long) {
+        if(start<0) return
+        val t=(now-start)*.001f
+        core.show(t<.24f)
+        if(t<.24f) core.place(p,null,.5f+1.05f*sin(PI.toFloat()*t/.24f))
+        sparks.show(t<.29f)
+        if(t<.29f) sparks.place(p+V(0f,-3f*t*t,.12f),null,.95f+t*11f)
+        smoke.show(t<.56f)
+        if(t<.56f) smoke.place(p+V(-.12f,.64f*t,-.18f),null,(2.2f+9*t)*min(1f,(.56f-t)*5))
+        fragments.forEachIndexed { i, part ->
+            val a=i*PI.toFloat()/4f+.26f
+            val dt=t*(1.7f+(i%3)*.28f)
+            val offset=V((.07f+dt)*cos(a),(.17f+dt)*sin(a)+t-4.905f*t*t,dt*((i%3)-1)*.43f)
+            val visible=t<.53f && p.y+offset.y> -1.64f
+            part.show(visible)
+            if(visible) part.place(p+offset,Quat(Vector3(0f,0f,1f),a+12*t)*pitch(t*(10+i)),min(1f,(.53f-t)*6))
+        }
+        penalty.show(t<.86f)
+        if(t<.86f) {
+            val pop=.75f+.7f*sin(min(t/.08f,1f)*1.57f)
+            penalty.place(p+V(0f,.32f+t*.63f,.32f),null,pop*min(1f,(.86f-t)*5)*(-p.z/5.5f))
+        } else start=-1L
+    }
+}
+
 private class Range(
     private val audio:Feedback,private val scores:Scores,
     private val haptics:SpatialHandControllerHaptic,private val scale:Float
@@ -170,6 +219,8 @@ private class Range(
     private lateinit var bodies:Array<Entity>
     private lateinit var stands:Array<Entity>
     private lateinit var debris:Array<Debris>
+    private lateinit var alarms:Array<Entity>
+    private lateinit var blasts:Array<Blast>
     private val shown=arrayOfNulls<Plate>(4)
     private val down=BooleanArray(2)
     private var switched=false
@@ -185,11 +236,36 @@ private class Range(
     private var page=0
     private var demoClick=-1
     private var noticeUntil=0L
-    private var board=emptyList<String>()
+    private var board=emptyList<Entry>()
     private var best=0
     private var demoReady=false
+    private var demoStep=0
+    private var editor:NameEntry?=null
+    private var keys=emptyList<NameKey>()
+    private var keyDict=emptyMap<String,String>()
+    private val leftRight=arrayOf(HandController.Left,HandController.Right)
+    private val dryPulse=HandControllerHapticType.custom(165,118,27)
+    private val hitPulse=HandControllerHapticType.custom(225,135,35)
+    private val centerPulse=HandControllerHapticType.custom(255,110,41)
+    private val steelPulse=HandControllerHapticType.custom(150,215,18)
+    private val centerEcho=HandControllerHapticType.custom(240,250,34)
+
+    private fun pulse(hand:Int,type:HandControllerHapticType) {
+        if(!BuildConfig.SHOWCASE) haptics.feedback(type,leftRight[hand])
+    }
+    private fun recoil(hand:Int,zone:Zone?,now:Long) {
+        val w=guns[hand]
+        w.echoAt=if(zone==null)0L else now+50L
+        w.echoCenter=zone?.center==true
+        pulse(hand,when {
+            zone==null -> dryPulse
+            zone.center -> centerPulse
+            else -> hitPulse
+        })
+    }
 
     suspend fun load(panel:Entity) {
+        Pinyin.start()
         screen=panel
         root.addChild(screen)
         root.place(stage.convertPositionFrom(Vector3(0f,1.6f,0f),null).v())
@@ -197,12 +273,15 @@ private class Range(
         hmd.start()
         provider.addControllerActionListener(listener)
         provider.start()
-        val names=listOf("plate","fallen","white","reward","marker","stand","frame","slide","red","blue","reddot","bluedot","case","sparks","flare","smoke")
+        val names=listOf("plate","fallen","white","marker","stand","frame","slide","red","blue","reddot","bluedot",
+            "case","sparks","flare","smoke","alarm","burst","shard","penalty")+Zone.entries.map{it.assetName}
         root.addChild(Entity.loadSuspend("asset://hall.glb"))
         for(name in names) catalog[name]=Entity.loadSuspend("asset://"+name+".glb")
         guns=Array(2){Weapon(root,it,::model)}
         bodies=Array(4){item("plate")}
         stands=Array(4){item("stand")}
+        alarms=Array(4){item("alarm").apply { enabled=false }}
+        blasts=Array(4){Blast(::item)}
         debris=Array(16){Debris(::item)}
         refresh()
         initTime=SystemClock.elapsedRealtime()
@@ -214,8 +293,15 @@ private class Range(
         scores.read(Mode.entries[page],game.phase==Phase.RESULT)
         best=scores.best(game.mode)
     }
-    private fun syncTargets() {
+    private fun syncTargets(now:Long) {
         game.plates.forEachIndexed { i,a ->
+            val left=game.warningMs(i,now)
+            alarms[i].show(left>0)
+            if(left>0) {
+                val t=(Match.WARNING-left)*.001f
+                val pulse=cos((2*PI*(1.2*t+.32*t*t)).toFloat())
+                alarms[i].place(a.pos,null,1.065f+.065f*pulse)
+            }
             if(shown[i]!==a) {
                 bodies[i].place(a.pos)
                 val h=a.pos.y+1.65f-.53f
@@ -226,6 +312,7 @@ private class Range(
         }
     }
     private fun start(now:Long,m:Mode,hand:Int) {
+        edit(null)
         page=m.ordinal
         game.arm(now,m,hand,if(BuildConfig.SHOWCASE) 3653L else System.nanoTime())
         scores.begin(m)
@@ -236,12 +323,35 @@ private class Range(
         val width=panelWidth()
         val x=480+v.x*960/width
         val y=244-(v.y-panelPos.y)*960/width
+        if(editor!=null)return keys.indexOfFirst { it.contains(x,y) }
+        if(x in 622f..952f && y in 5f..67f)return 2
         if (y !in 295f..406f) return -1
         return when(x) { in 32f..283f->0; in 284f..535f->1; else->-1 }
     }
     private fun menu()=game.phase==Phase.READY || game.phase==Phase.RESULT
-    private fun panelWidth()=if(game.phase==Phase.RESULT) PANEL*REPORT_SCALE else PANEL
+    private fun panelWidth()=if(game.phase==Phase.RESULT || editor!=null) PANEL*REPORT_SCALE else PANEL
     private fun readyForClick(now:Long)=game.phase!=Phase.RESULT || now-game.start-Match.DURATION>900L
+    private fun edit(next:NameEntry?) {
+        editor=next
+        keyDict=Pinyin.lookup
+        keys=next?.keys(keyDict).orEmpty()
+    }
+    private fun type(key:NameKey) {
+        val e=editor ?: return
+        when(key.label) {
+            "取消" -> edit(null)
+            "保存" -> {
+                val error=e.validate()
+                if(error.isNotEmpty())edit(e.copy(error=error))
+                else {
+                    scores.rename(e.value,Mode.entries[page])
+                    edit(null)
+                    audio.tick(1.18f)
+                }
+            }
+            else -> edit(e.press(key))
+        }
+    }
 
     fun frame(now:Long) {
         if(!centered) {
@@ -255,21 +365,24 @@ private class Range(
         // A suspended session cannot bank extra time or submit a partial result.
         if(previousTime>0 && now-previousTime>1500 && !menu()) { game.ready();audio.stop() }
         previousTime=now
-        game.tick(now)
-        if(BuildConfig.SHOWCASE && !demoReady && now-initTime>6800) {
+        val before=game.explosions
+        game.tick(now) { plate -> blasts[plate.lane].trigger(now,plate.pos) }
+        if(before!=game.explosions) audio.explode()
+        if(editor!=null && keyDict!==Pinyin.lookup)edit(editor)
+        if(BuildConfig.SHOWCASE && !demoReady && now-initTime>15600) {
             start(now,Mode.DUAL,1);demoReady=true
         }
         if(previous!=game.phase) {
             previous=game.phase
-            Log.i("Range30","Phase "+game.phase+"  hits "+game.hits+" shots "+game.shots)
+            Log.i("Range30","Phase "+game.phase+"  hits "+game.hits+" shots "+game.shots+" raw "+game.points+" expired "+game.explosions+" ranked "+game.record.ranked)
             when(previous) {
                 Phase.RESULT -> {
                     audio.stop();audio.tick(.65f)
-                    newBest=game.hits>scores.best(game.mode)
-                    if(!BuildConfig.SHOWCASE) scores.save(game.mode,game.record)
-                    else scores.read(game.mode,true)
-                    best=if(BuildConfig.SHOWCASE) game.hits else scores.best(game.mode)
-                    board=if(BuildConfig.SHOWCASE) listOf("演示|"+game.hits) else scores.rows(game.mode)
+                    val r=game.record
+                    newBest=r.ranked>scores.best(game.mode)
+                    if(!BuildConfig.SHOWCASE) scores.save(game.mode,r,game.histogram)
+                    best=if(BuildConfig.SHOWCASE) r.ranked else scores.best(game.mode)
+                    board=if(BuildConfig.SHOWCASE) listOf(Entry("演示",r.ranked,r.basisPoints)) else scores.rows(game.mode)
                 }
                 Phase.LIVE -> audio.start()
                 else -> Unit
@@ -287,10 +400,10 @@ private class Range(
         while(true) {
             val a=actions.poll() ?: break
             val pressed=a.left.xButtonPressed || a.right.aButtonPressed
-            if(pressed && !switched && menu()) { page=1-page; refresh();audio.tick(.82f) }
+            if(pressed && !switched && menu() && editor==null) { page=1-page; refresh();audio.tick(.82f) }
             switched=pressed
             val grip=a.left.gripPressed || a.right.gripPressed
-            if(grip && !gripped && menu() && readyForClick(now)) {
+            if(grip && !gripped && menu() && editor==null && readyForClick(now)) {
                 scores.toggle(Mode.entries[page])
                 board=scores.rows(Mode.entries[page])
                 audio.tick(.87f)
@@ -308,11 +421,35 @@ private class Range(
         val turn=(elapsed.coerceAtLeast(0)/540L).toInt()
         for(i in 0..1) {
             val w=guns[i]
+            if(w.echoAt!=0L && now>=w.echoAt) {
+                if(now-w.echoAt<26L && !pulled[i]) pulse(i,if(w.echoCenter) centerEcho else steelPulse)
+                w.echoAt=0L
+            }
             val p=if(i==0)data?.left else data?.right
             val pose=if(BuildConfig.SHOWCASE) {
                 val pos=V(if(i==0)-.204f else .204f,-.188f,-.508f)
-                val target=if(menu()) V(if(i==0) -.68f else -.22f,-.19f,-2.55f)
-                    else game.plates[(i*2+((turn/2+i)%2))].pos
+                val target=if(menu() && !demoReady && i==1) {
+                    // The optional emulator walkthrough selects the same physical keys as a player.
+                    val sequence=listOf("改名","k","u","a","i","快","q","i","a","n","g","枪","3","0","保存")
+                    val label=sequence.getOrNull(demoStep)
+                    val key=keys.firstOrNull { it.label==label }
+                    val x=if(key==null)790f else key.x+key.width/2f
+                    val y=if(key==null)33f else key.y+28f
+                    val due=4400+demoStep*470+if(demoStep==sequence.lastIndex)1850 else 0
+                    if(label!=null && (key!=null || demoStep==0) && now-initTime>=due) {
+                        pulled[i]=true
+                        demoStep++
+                    }
+                    panelPos+V((x-480)*panelWidth()/960,(244-y)*panelWidth()/960-.017f,0f)
+                } else if(menu()) V(if(i==0) -.72f else -.25f,-.23f,-2.55f)
+                    else game.plates[if(turn<14 && i==0) 1 else i*2+((turn/2+i)%2)].pos+when(turn%8) {
+                        0 -> V(0f,.369f,0f)
+                        1 -> V(.27f,-.05f,0f)
+                        2 -> V(.09f,-.083f,0f)
+                        3 -> V(.46f,.56f,0f)
+                        4 -> V(.165f,-.08f,0f)
+                        else -> V(0f,-.085f,0f)
+                    }
                 val v=target-pos
                 val yaw=atan2(-v.x,-v.z)
                 if(game.phase==Phase.LIVE && turn!=demoClick && turn%2==i) {
@@ -343,27 +480,35 @@ private class Range(
                     dist=game.trace(w.ray).distance
                     if(c.plate!=null) lastHit=now
                     audio.shot(i,c.plate)
-                    if(!BuildConfig.SHOWCASE) haptics.feedback(
-                        HandControllerHapticType.custom(if(c.plate!=null)220 else 174,142,43),
-                        if(i==0)HandController.Left else HandController.Right)
+                    recoil(i,c.zone,now)
                 }
             }
-            w.beam(dist)
+            w.beam(dist,!menu())
         }
         if(menu() && readyForClick(now)) for(i in 0..1) {
             if(pulled[i] && clicks[i]>=0) {
-                if(clicks[i]==1 && !BuildConfig.SHOWCASE && (data?.left==null || data.right==null)) {
+                if(editor!=null) {
+                    pulse(i,HandControllerHapticType.Step)
+                    type(keys[clicks[i]])
+                    hover=-1
+                } else if(clicks[i]==2) {
+                    pulse(i,HandControllerHapticType.Press)
+                    edit(NameEntry(scores.username))
+                    hover=-1
+                } else if(clicks[i]==1 && !BuildConfig.SHOWCASE && (data?.left==null || data.right==null)) {
                     noticeUntil=now+2400
                 } else start(now,Mode.entries[clicks[i]],i)
                 break
             }
         }
-        syncTargets()
+        syncTargets(now)
+        blasts.forEach { it.animate(now) }
         debris.forEach { it.animate(now) }
         val t=((elapsed-Match.DURATION)/800f).coerceIn(0f,1f)
         val ease=1-(1-t).pow(3)
         val result=game.phase==Phase.RESULT
-        if(result) screen.place(panelPos+V(0f,-.18f*(1-ease),0f),null,scale*REPORT_SCALE*(.78f+.22f*ease))
+        if(editor!=null) screen.place(panelPos,null,scale*REPORT_SCALE)
+        else if(result) screen.place(panelPos+V(0f,-.18f*(1-ease),0f),null,scale*REPORT_SCALE*(.78f+.22f*ease))
         else if(game.phase==Phase.LIVE) screen.place(V(0f,.79f,-3.12f),null,scale*.9f)
         else screen.place(panelPos,null,scale)
         val ranking=scores.standings(Mode.entries[page])
@@ -375,13 +520,14 @@ private class Range(
             showGlobal -> "线上"
             else -> "本机"
         }
-        display=Display(game.phase,game.mode,game.record,tenths,hover,(game.hits*ease).roundToInt(),page,entries,
-            Mode.entries[page].title+"排行榜",best,if(result)newBest else now-lastHit<120,scores.tag,
+        val record=game.record
+        display=Display(game.phase,game.mode,record,tenths,hover,(record.ranked*ease).roundToInt(),page,entries,
+            Mode.entries[page].title+"排行榜",best,if(result)newBest else now-lastHit<120,scores.username,
             when {
                 now<noticeUntil -> "双枪需要同时连接左右手柄"
                 data?.left==null && data?.right==null && !BuildConfig.SHOWCASE -> "请连接手柄，瞄准模式扣扳机"
                 else -> ""
-            }, caption,scores.online,showGlobal)
+            }, caption,scores.online,showGlobal,editor,keys)
     }
     fun close() {
         provider.removeControllerActionListener(listener)
