@@ -1,0 +1,4 @@
+<resources>
+    <string name="api_base" translatable="false">https://byombichnlrgymvenbyp.supabase.co/rest/v1/rpc/</string>
+    <string name="publishable" translatable="false">sb_publishable_Rwg_zweAsa9mmskPIlFroQ_6csT8Glr</string>
+</resources>
