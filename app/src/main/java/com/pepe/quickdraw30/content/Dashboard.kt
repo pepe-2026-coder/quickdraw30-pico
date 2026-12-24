@@ -30,8 +30,7 @@ data class Display(
     val network: String = "",
     val online: Boolean = false,
     val global: Boolean = false,
-    val editing:NameEntry?=null,
-    val keys:List<NameKey> = emptyList()
+    val candidate:Int?=null
 )
 private val fire = Color(0xffff682d)
 private val paper = Color(0xfff3f2e8)
@@ -76,41 +75,38 @@ fun Dashboard(s: Display) {
                 drawLine(c,p+dir*(u*(r-7)),p+dir*(u*(r+8)),3*u)
             }
         }
-        val e=s.editing
-        if(e!=null) {
+        val candidate=s.candidate
+        if(candidate!=null) {
             box(0,0,960,488,base)
             box(0,0,960,6,fire)
-            text("设置用户名",25,56,31,paper,true)
-            box(216,18,310,56,if(e.selected)Color(0xff224b50) else grid)
-            text(e.value.ifEmpty { "输入名字" },230,56,30,if(e.value.isEmpty())sky else pale,true,limit=224)
-            text(e.value.length.toString()+"/8",475,54,20,sky)
-            val info=when {
-                e.error.isNotEmpty() -> e.error
-                e.spelling.isNotEmpty() -> e.spelling+"    "+when {
-                    !Pinyin.ready -> "加载字库…"
-                    s.keys[1].label.isEmpty() -> "请拼完整音节"
-                    else -> "选字  "+(e.page+1)
+            box(0,6,960,64,Color(0xff162630))
+            stripes(32,27,3,fire)
+            text("随机改名",101,50,31,paper,true)
+            text("当前代号   "+s.tag,611,48,25,sky,true,limit=315)
+            box(52,98,856,175,Color(0xff13252d))
+            box(52,98,7,175,fire)
+            target(143,186,46,pale)
+            text("候选代号",245,150,25,sky,true)
+            val label=CallSigns.label(candidate)
+            text(label.take(4),240,239,84,paper,true)
+            text(label.takeLast(2),606,240,97,fire,true)
+            stripes(792,169,4,pale)
+            for(action in NameAction.entries) {
+                val hot=s.hover==action.ordinal
+                val save=action==NameAction.SAVE
+                val fill=when {
+                    hot -> paper
+                    save -> fire
+                    action==NameAction.REROLL -> Color(0xff24535c)
+                    else -> grid
                 }
-                e.chinese -> "中文拼音   /   逐字选择"
-                else -> "英文与数字"
+                box(action.x,302,action.width,92,fill)
+                text(action.label,action.x+action.width/2,360,34,if(hot || save)base else paper,true,true)
+                if(hot)box(action.x,388,action.width,6,fire)
             }
-            text(info,554,55,25,if(e.error.isEmpty())paper else fire,true,limit=375)
-            s.keys.forEachIndexed { i,k ->
-                val hot=s.hover==i && k.label.isNotEmpty()
-                val action=i>=38 || (i in 0..9 && e.spelling.isNotEmpty())
-                val bg=when {
-                    hot->paper
-                    i==44->fire
-                    k.label.isEmpty()->Color(0xff101c25)
-                    action->Color(0xff25424c)
-                    else->grid
-                }
-                box(k.x,k.y,k.width,56,bg)
-                text(k.label,k.x+k.width/2,k.y+38,if(k.label.length>1)23 else 30,
-                    if(hot || i==44) base else if(action)pale else paper,true,true)
-            }
-            text("激光点选，扣扳机输入   ·   支持 1 至 8 个汉字、字母、数字、- 和 _",26,442,20,sky)
-            text(if(s.online)"保存后，用户名将在排行榜公开显示" else "保存在本机，开启打榜后用户名会公开",26,473,20,pale)
+            box(0,423,960,65,Color(0xff15242e))
+            text(if(s.online)"保存后将同步更新单枪和双枪榜的代号" else "代号保存在本机，开启打榜后公开显示",
+                480,465,24,sky,false,true)
             return@Canvas
         }
         val result = s.phase==Phase.RESULT
@@ -143,8 +139,8 @@ fun Dashboard(s: Display) {
                 text(if(result) "训练结束     /     "+s.mode.title else "限时训练     /     固定人形靶",311,43,22,sky)
                 val editHot=s.hover==2
                 box(630,11,315,45,if(editHot) paper else Color(0xff24414b))
-                text(s.tag,649,42,22,if(editHot)base else pale,true,limit=182)
-                text("改名  ›",852,42,22,if(editHot)base else paper,true)
+                text(s.tag,649,42,22,if(editHot)base else pale,true,limit=155)
+                text("随机改名  ›",815,42,22,if(editHot)base else paper,true)
                 box(556,80,2,328,grid)
                 if (!result) {
                     target(85,127,38,fire)
@@ -180,7 +176,7 @@ fun Dashboard(s: Display) {
                 text(s.title,580,103,28,paper,true)
                 text(if(s.global)"线上" else "本机",797,101,21,pale,true)
                 text("TOP 5",861,101,21,fire,true)
-                text("名次      用户名",583,135,18,sky)
+                text("名次      代号",583,135,18,sky)
                 text("命中率",775,135,18,sky)
                 text("排名分",864,135,18,sky)
                 repeat(5) { i ->
@@ -199,7 +195,7 @@ fun Dashboard(s: Display) {
                     s.network=="离线" -> "网络不可用，显示本机记录"
                     s.network=="未上传" -> "本局未上传，成绩已存本机"
                     s.network=="更新中" || s.network=="提交中" -> "正在同步线上排行榜…"
-                    s.network=="未同步" -> "本机已保存，名字暂未同步"
+                    s.network=="未同步" -> "本机已保存，代号暂未同步"
                     s.global -> if(s.board.any { it.mine }) "绿色标记为你的最高成绩" else "排名分相同，命中率高者优先"
                     result || s.online -> "线上暂无成绩，显示本机记录"
                     else -> "每种模式保留最佳五局"
@@ -208,7 +204,7 @@ fun Dashboard(s: Display) {
                 box(0,424,960,64,Color(0xff15242e))
                 text(s.message.ifEmpty { "瞄准模式扣扳机  ·  单枪用开局手" },28,465,22,paper)
                 text("A / X  换榜",469,465,21,sky,true)
-                text(if(s.online) "握把键  关闭上传" else "握把键  公开名字打榜",669,465,21,pale,true)
+                text(if(s.online) "握把键  关闭上传" else "握把键  公开代号打榜",669,465,21,pale,true)
             }
         }
     }

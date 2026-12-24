@@ -155,25 +155,48 @@ class MatchTests {
         assertArrayEquals(IntArray(9),m.histogram)
         assertEquals(Record(0,0),m.record)
     }
-    @Test fun keyboardAndValidation() {
-        val dict=mapOf("fei" to "飞非菲费肥废斐肺绯")
-        var s=NameEntry("射手1234")
-        fun press(key:String) {
-            val keys=s.keys(dict)
-            val k=keys.first { it.label==key }
-            assertEquals(1,keys.count { it.contains(k.x+32f,k.y+30f) })
-            s=s.press(k)
+    @Test fun onlyCuratedCallSigns() {
+        val labels=(0 until CallSigns.COUNT).map(CallSigns::label)
+        assertEquals(6400,labels.distinct().size)
+        assertTrue(labels.all(CallSigns::allowed))
+        assertEquals("疾风猎鹰00",labels.first())
+        assertEquals("破晓微光99",labels.last())
+        for (i in listOf(-1,6400,Int.MAX_VALUE)) {
+            assertTrue(runCatching { CallSigns.label(i) }.isFailure)
         }
-        listOf("f","e","i","下页","上页","飞","3","0","ABC","A","abc","b").forEach(::press)
-        assertEquals("飞30Ab",s.value)
-        press("退格")
-        assertEquals("飞30A",s.value)
-        assertTrue(s.validate().isEmpty())
-        press("清空")
-        assertTrue(s.validate().isNotEmpty())
-        repeat(9){press("8")}
-        assertEquals("88888888",s.value)
-        for(bad in listOf("","a;b","|","\n","射手#1","999999999"))assertFalse(validName(bad))
-        assertTrue(validName("枪王_A-07"))
+        for (name in listOf("","射手1234","任意名字01","疾风猎鹰0A","疾风猎鹰０１","疾风猎鹰00\n","疾风猎鹰001")) {
+            assertFalse(CallSigns.allowed(name))
+        }
+    }
+
+    @Test fun rerollAvoidsOriginalAndCyclesWithoutRepeats() {
+        for (id in 0 until CallSigns.COUNT step 100) {
+            val draw=CallSignDraw(id,kotlin.random.Random(id))
+            repeat(2) {
+                val unique=mutableSetOf<Int>()
+                repeat(63) {
+                    val prev=draw.candidate/100
+                    assertNotEquals(id/100,prev)
+                    assertTrue(unique.add(prev))
+                    draw.reroll()
+                    assertNotEquals(prev,draw.candidate/100)
+                }
+            }
+        }
+        for (b in NameAction.entries) {
+            assertEquals(listOf(b),NameAction.entries.filter { it.contains(b.x+b.width/2f,348f) })
+        }
+        assertTrue(NameAction.entries.none { it.contains(480f,201f) })
+    }
+
+    @Test fun legacyScoresKeepStatsAndUseTheSameAliasAsTheServer() {
+        val id=CallSigns.initial("FFFF0000")
+        assertEquals(1535,id)
+        assertEquals(id,CallSigns.initial("ffffAAAA"))
+        val name=CallSigns.label(id)
+        assertEquals("北极雪鸮35",name)
+        val rows=CallSigns.migrateRows("旧昵称|333|8750;Someone|93|8182",id)
+        assertEquals("$name|333|8750;$name|93|8182",rows)
+        assertEquals("",CallSigns.migrateRows("",id))
     }
 }

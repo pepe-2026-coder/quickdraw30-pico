@@ -27,8 +27,20 @@ class Scores(ctx: Context) {
     private var ticketRound=0L
     private var round=0L
     private val tag=key.take(8).uppercase()
-    var username=store.getString("username",null)?.takeIf(::validName) ?: ("射手"+tag.take(4))
+    var callId=store.getInt("callsign.id",-1).takeIf { it in 0 until CallSigns.COUNT } ?: CallSigns.initial(tag)
         private set
+    var username=CallSigns.label(callId)
+        private set
+    init {
+        if (!BuildConfig.SHOWCASE && store.getInt("callsign.id",-1)!=callId) {
+            val edit=store.edit().remove("username").putInt("callsign.id",callId)
+            for (mode in Mode.entries) {
+                val k=localKey(mode)
+                store.getString(k,null)?.let { edit.putString(k,CallSigns.migrateRows(it,callId)) }
+            }
+            edit.apply()
+        }
+    }
     // A previous opt-in to anonymous scores doesn't publish the new nickname.
     var online=store.getBoolean("rings.online",false) && !BuildConfig.SHOWCASE
         private set
@@ -38,7 +50,7 @@ class Scores(ctx: Context) {
     fun rows(m:Mode)=store.getString(localKey(m),"").orEmpty().split(";").mapNotNull {
         val parts=it.split('|')
         if(parts.size!=3)return@mapNotNull null
-        Entry(parts[0],parts[1].toIntOrNull() ?: return@mapNotNull null,
+        Entry(parts[0].takeIf(CallSigns::allowed) ?: username,parts[1].toIntOrNull() ?: return@mapNotNull null,
             parts[2].toIntOrNull() ?: return@mapNotNull null)
     }
     fun best(m:Mode)=rows(m).firstOrNull()?.points ?: 0
@@ -49,19 +61,19 @@ class Scores(ctx: Context) {
         store.edit().putBoolean("rings.online",online).apply()
         if(online) syncName(m)
     }
-    fun rename(value:String,m:Mode) {
-        require(validName(value))
-        username=value
+    fun rename(id:Int,m:Mode) {
+        username=CallSigns.label(id)
+        callId=id
         if(BuildConfig.SHOWCASE)return
-        store.edit().putString("username",value).apply()
+        store.edit().putInt("callsign.id",id).apply()
         if(online)syncName(m)
     }
     private fun syncName(m:Mode) {
-        val name=username
+        val id=callId
         global.set(m.ordinal,Standing(note="更新中"))
         work.execute {
             val board=try {
-                check(rpc("ring_name",JSONObject().put("who",key).put("nickname",name)).trim()=="true")
+                check(rpc("ring_name",JSONObject().put("who",key).put("call_id",id)).trim()=="true")
                 Standing(fetch(m))
             } catch (_:Exception) { Standing(note="未同步") }
             global.set(m.ordinal,board)
@@ -84,9 +96,10 @@ class Scores(ctx: Context) {
     }
     private fun fetch(m: Mode):List<Entry> {
         val json=JSONArray(rpc("rank_top", JSONObject().put("kind",m.ordinal)))
-        val rows=List(minOf(5,json.length())) { i ->
+        val rows=(0 until minOf(5,json.length())).mapNotNull { i ->
             val row=json.getJSONObject(i)
-            Entry(row.getString("nickname").take(8),row.getInt("points"),row.getInt("accuracy"),row.getString("tag")==tag)
+            val name=row.optString("nickname").takeIf(CallSigns::allowed) ?: return@mapNotNull null
+            Entry(name,row.getInt("points"),row.getInt("accuracy"),row.getString("tag")==tag)
         }
         Log.i("Range30","Leaderboard loaded: "+m)
         return rows
@@ -118,8 +131,8 @@ class Scores(ctx: Context) {
         }
     }
     fun save(m:Mode,r:Record,tally:IntArray) {
-        val name=username
-        val entries=(rows(m)+Entry(name,r.ranked,r.basisPoints))
+        val id=callId
+        val entries=(rows(m)+Entry(username,r.ranked,r.basisPoints))
             .sortedWith(compareByDescending<Entry>{ it.points }.thenByDescending { it.accuracy }).take(5)
         store.edit().putString(localKey(m),entries.joinToString(";") { it.name+"|"+it.points+"|"+it.accuracy }).apply()
         if(!online) { read(m,true); return }
@@ -129,7 +142,7 @@ class Scores(ctx: Context) {
             val posted=try {
                 check(ticketRound==current && ticket!=null)
                 val payload=JSONObject().put("who",key).put("kind",m.ordinal).put("ticket",ticket)
-                    .put("nickname",name).put("tally",JSONArray((tally+r.explosions).toList())).put("fired",r.shots)
+                    .put("call_id",id).put("tally",JSONArray((tally+r.explosions).toList())).put("fired",r.shots)
                 rpc("ring_finish",payload).trim()=="true"
             } catch (_: Exception) { false }
             val next=try {

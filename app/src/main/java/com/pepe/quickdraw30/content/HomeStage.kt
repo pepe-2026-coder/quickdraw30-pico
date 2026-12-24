@@ -240,9 +240,7 @@ private class Range(
     private var best=0
     private var demoReady=false
     private var demoStep=0
-    private var editor:NameEntry?=null
-    private var keys=emptyList<NameKey>()
-    private var keyDict=emptyMap<String,String>()
+    private var draw:CallSignDraw?=null
     private val leftRight=arrayOf(HandController.Left,HandController.Right)
     private val dryPulse=HandControllerHapticType.custom(165,118,27)
     private val hitPulse=HandControllerHapticType.custom(225,135,35)
@@ -265,7 +263,6 @@ private class Range(
     }
 
     suspend fun load(panel:Entity) {
-        Pinyin.start()
         screen=panel
         root.addChild(screen)
         root.place(stage.convertPositionFrom(Vector3(0f,1.6f,0f),null).v())
@@ -312,7 +309,7 @@ private class Range(
         }
     }
     private fun start(now:Long,m:Mode,hand:Int) {
-        edit(null)
+        draw=null
         page=m.ordinal
         game.arm(now,m,hand,if(BuildConfig.SHOWCASE) 3653L else System.nanoTime())
         scores.begin(m)
@@ -323,33 +320,27 @@ private class Range(
         val width=panelWidth()
         val x=480+v.x*960/width
         val y=244-(v.y-panelPos.y)*960/width
-        if(editor!=null)return keys.indexOfFirst { it.contains(x,y) }
+        if(draw!=null)return NameAction.entries.indexOfFirst { it.contains(x,y) }
         if(x in 622f..952f && y in 5f..67f)return 2
         if (y !in 295f..406f) return -1
         return when(x) { in 32f..283f->0; in 284f..535f->1; else->-1 }
     }
     private fun menu()=game.phase==Phase.READY || game.phase==Phase.RESULT
-    private fun panelWidth()=if(game.phase==Phase.RESULT || editor!=null) PANEL*REPORT_SCALE else PANEL
+    private fun panelWidth()=if(game.phase==Phase.RESULT || draw!=null) PANEL*REPORT_SCALE else PANEL
     private fun readyForClick(now:Long)=game.phase!=Phase.RESULT || now-game.start-Match.DURATION>900L
-    private fun edit(next:NameEntry?) {
-        editor=next
-        keyDict=Pinyin.lookup
-        keys=next?.keys(keyDict).orEmpty()
-    }
-    private fun type(key:NameKey) {
-        val e=editor ?: return
-        when(key.label) {
-            "取消" -> edit(null)
-            "保存" -> {
-                val error=e.validate()
-                if(error.isNotEmpty())edit(e.copy(error=error))
-                else {
-                    scores.rename(e.value,Mode.entries[page])
-                    edit(null)
-                    audio.tick(1.18f)
-                }
+    private fun choose(action:NameAction) {
+        val current=draw ?: return
+        when(action) {
+            NameAction.CANCEL -> draw=null
+            NameAction.REROLL -> {
+                current.reroll()
+                audio.tick(.98f)
             }
-            else -> edit(e.press(key))
+            NameAction.SAVE -> {
+                scores.rename(current.candidate,Mode.entries[page])
+                draw=null
+                audio.tick(1.18f)
+            }
         }
     }
 
@@ -368,7 +359,6 @@ private class Range(
         val before=game.explosions
         game.tick(now) { plate -> blasts[plate.lane].trigger(now,plate.pos) }
         if(before!=game.explosions) audio.explode()
-        if(editor!=null && keyDict!==Pinyin.lookup)edit(editor)
         if(BuildConfig.SHOWCASE && !demoReady && now-initTime>15600) {
             start(now,Mode.DUAL,1);demoReady=true
         }
@@ -382,7 +372,7 @@ private class Range(
                     newBest=r.ranked>scores.best(game.mode)
                     if(!BuildConfig.SHOWCASE) scores.save(game.mode,r,game.histogram)
                     best=if(BuildConfig.SHOWCASE) r.ranked else scores.best(game.mode)
-                    board=if(BuildConfig.SHOWCASE) listOf(Entry("演示",r.ranked,r.basisPoints)) else scores.rows(game.mode)
+                    board=if(BuildConfig.SHOWCASE) listOf(Entry(scores.username,r.ranked,r.basisPoints)) else scores.rows(game.mode)
                 }
                 Phase.LIVE -> audio.start()
                 else -> Unit
@@ -400,10 +390,10 @@ private class Range(
         while(true) {
             val a=actions.poll() ?: break
             val pressed=a.left.xButtonPressed || a.right.aButtonPressed
-            if(pressed && !switched && menu() && editor==null) { page=1-page; refresh();audio.tick(.82f) }
+            if(pressed && !switched && menu() && draw==null) { page=1-page; refresh();audio.tick(.82f) }
             switched=pressed
             val grip=a.left.gripPressed || a.right.gripPressed
-            if(grip && !gripped && menu() && editor==null && readyForClick(now)) {
+            if(grip && !gripped && menu() && draw==null && readyForClick(now)) {
                 scores.toggle(Mode.entries[page])
                 board=scores.rows(Mode.entries[page])
                 audio.tick(.87f)
@@ -429,14 +419,12 @@ private class Range(
             val pose=if(BuildConfig.SHOWCASE) {
                 val pos=V(if(i==0)-.204f else .204f,-.188f,-.508f)
                 val target=if(menu() && !demoReady && i==1) {
-                    // The optional emulator walkthrough selects the same physical keys as a player.
-                    val sequence=listOf("改名","k","u","a","i","快","q","i","a","n","g","枪","3","0","保存")
-                    val label=sequence.getOrNull(demoStep)
-                    val key=keys.firstOrNull { it.label==label }
-                    val x=if(key==null)790f else key.x+key.width/2f
-                    val y=if(key==null)33f else key.y+28f
-                    val due=4400+demoStep*470+if(demoStep==sequence.lastIndex)1850 else 0
-                    if(label!=null && (key!=null || demoStep==0) && now-initTime>=due) {
+                    // Exercise the real ray test, including cancelling without saving.
+                    val actions=listOf(null,NameAction.REROLL,NameAction.CANCEL,null,NameAction.REROLL,NameAction.SAVE)
+                    val action=actions.getOrNull(demoStep)
+                    val x=if(action==null)790f else action.x+action.width/2f
+                    val y=if(action==null)33f else 348f
+                    if(demoStep<actions.size && now-initTime>=3200+demoStep*1800) {
                         pulled[i]=true
                         demoStep++
                     }
@@ -487,13 +475,13 @@ private class Range(
         }
         if(menu() && readyForClick(now)) for(i in 0..1) {
             if(pulled[i] && clicks[i]>=0) {
-                if(editor!=null) {
+                if(draw!=null) {
                     pulse(i,HandControllerHapticType.Step)
-                    type(keys[clicks[i]])
+                    choose(NameAction.entries[clicks[i]])
                     hover=-1
                 } else if(clicks[i]==2) {
                     pulse(i,HandControllerHapticType.Press)
-                    edit(NameEntry(scores.username))
+                    draw=CallSignDraw(scores.callId)
                     hover=-1
                 } else if(clicks[i]==1 && !BuildConfig.SHOWCASE && (data?.left==null || data.right==null)) {
                     noticeUntil=now+2400
@@ -507,7 +495,7 @@ private class Range(
         val t=((elapsed-Match.DURATION)/800f).coerceIn(0f,1f)
         val ease=1-(1-t).pow(3)
         val result=game.phase==Phase.RESULT
-        if(editor!=null) screen.place(panelPos,null,scale*REPORT_SCALE)
+        if(draw!=null) screen.place(panelPos,null,scale*REPORT_SCALE)
         else if(result) screen.place(panelPos+V(0f,-.18f*(1-ease),0f),null,scale*REPORT_SCALE*(.78f+.22f*ease))
         else if(game.phase==Phase.LIVE) screen.place(V(0f,.79f,-3.12f),null,scale*.9f)
         else screen.place(panelPos,null,scale)
@@ -527,7 +515,7 @@ private class Range(
                 now<noticeUntil -> "双枪需要同时连接左右手柄"
                 data?.left==null && data?.right==null && !BuildConfig.SHOWCASE -> "请连接手柄，瞄准模式扣扳机"
                 else -> ""
-            }, caption,scores.online,showGlobal,editor,keys)
+            }, caption,scores.online,showGlobal,draw?.candidate)
     }
     fun close() {
         provider.removeControllerActionListener(listener)
