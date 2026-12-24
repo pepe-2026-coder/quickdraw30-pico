@@ -1,12 +1,13 @@
 app:
+  id: "7722488437193998377"
   name: "快枪 30 秒"
   slogan: "四块钢靶，两道激光。30 秒内你能打倒几块？"
   description: |
     站上室内训练场的射击线。三声倒数，计时开始。每击倒一块固定人形钢靶，新的标靶就会在同一条靶道上立即出现。每块靶都只算 1 分，不设连击加成。
     用一支手枪练习快速转移，也可以双手各持一支，左右独立开火。激光瞄准、套筒回弹、飞出的弹壳和金属回响，让每一次命中都有反馈。子弹无限，无需换弹。
-    单枪与双枪分别排名。默认保存本机成绩，菜单按握把键可选择匿名联网打榜，按 A 或 X 切换单枪和双枪榜。联网失败仍可离线训练。
+    击中后靶板闪白翻倒，「+1」随火星升起。结算页直接展示当前模式的排行榜。默认只在本机保存个人成绩，菜单按握把键开启匿名上传，按 A 或 X 切换单枪和双枪榜。联网失败仍可离线训练。
     需要 PICO 手柄。请在安全区域内原地游玩，保持前方及两侧没有障碍物。
-  tags: [vibelab_server_vibe_app_tag_action_shooter]
+  tags: [ vibelab_server_vibe_app_tag_action_shooter ]
   category: game
   icon: "release/icon.png"
   landscape: "release/cover.png"
@@ -21,12 +22,12 @@ version:
   notes: "首发版本。包含 30 秒四靶挑战、左右手单枪、双枪、激光瞄准、动态结算面板和本机及线上独立榜单。"
   review_notes: |
     PICO Spatial SDK 6.3.4 全空间应用。请连接手柄，将激光指向「单枪」或「双枪」扣扳机开局。单枪采用点选时使用的手柄。3 秒准备后计时 30 秒，按一次扳机开一枪。仅包含机械人形靶，无人物受伤表现。
-    默认本机模式，菜单握把键可开关线上榜。联网模式将随机应用标识、模式、击倒数及开火数提交至新加坡托管的 Supabase 服务，按模式展示匿名代号和最高击倒数。详情图为模拟器调试演示画面，演示数据不进入排行榜。
+    结算时按枪械模式读取公开前五名，默认不提交成绩。按握把键开启打榜后，游戏将随机应用标识、模式、击倒数及开火数提交至新加坡托管的 Supabase 服务，按模式展示匿名代号和最高击倒数。详情图为模拟器演示画面，演示数据不进入线上排行榜。
 build:
   repo_url: "https://github.com/pepe-2026-coder/quickdraw30-pico"
   repo_visibility: "public"
   tech_stack: "android_spatial"
   ai_tool: "Codex CLI"
   ai_model: "GPT-6"
-  features: [controller_support]
+  features: [ controller_support ]
   teammates: []

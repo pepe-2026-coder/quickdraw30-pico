@@ -28,7 +28,8 @@ data class Display(
     val tag: String = "",
     val message: String = "",
     val network: String = "",
-    val online: Boolean = false
+    val online: Boolean = false,
+    val global: Boolean = false
 )
 private val fire = Color(0xffff682d)
 private val paper = Color(0xfff3f2e8)
@@ -121,20 +122,32 @@ fun Dashboard(s: Display) {
                     text(if(i==0) "×1" else "×2",x+151,362,35,ink,true)
                     if(hot)box(x,390,231,6,fire)
                 }
-                text(s.title,612,119,27,paper,true)
-                text(s.network.ifEmpty {"TOP 5"},824,116,20,fire,true)
-                if(s.board.isEmpty()) text(if(s.network.isEmpty()) "等待首个成绩" else s.network,616,211,24,sky)
-                s.board.take(5).forEachIndexed { i,v ->
-                    val y=167+i*51
-                    text("0"+(i+1),613,y,25,if(i==0)fire else sky,true)
-                    text(v.substringBefore('|'),675,y,23,if(s.tag.endsWith(v.substringBefore('|'))) pale else paper)
-                    text(v.substringAfter('|'),851,y,26,if(i==0)fire else paper,true)
-                    box(611,y+14,303,1,grid)
+                text(s.title,602,115,31,paper,true)
+                text(if(s.global)"线上" else "本机",795,113,21,pale,true)
+                text("TOP 5",857,113,21,fire,true)
+                repeat(5) { i ->
+                    val v=s.board.getOrNull(i)
+                    val name=v?.substringBefore('|')
+                    val mine=name!=null && s.global && s.tag.endsWith(name)
+                    val y=163+i*49
+                    box(602,y-32,317,44,if(mine)Color(0xff1a4846) else if(i==0) Color(0xff30251f) else Color(0xff121f28))
+                    text("0"+(i+1),613,y,24,if(i==0) fire else sky,true)
+                    text(name ?: "—",671,y,22,if(mine)pale else if(v!=null) paper else sky,mine)
+                    if(v!=null) text(v.substringAfter('|')+" 靶",836,y,23,if(i==0)fire else paper,true)
                 }
+                val note=when {
+                    s.network=="离线" -> "网络不可用，显示本机记录"
+                    s.network=="未上传" -> "本局未上传，成绩已存本机"
+                    s.network=="更新中" || s.network=="提交中" -> "正在同步线上排行榜…"
+                    s.global -> if(s.board.any { s.tag.endsWith(it.substringBefore('|')) }) "绿色标记为你的最高成绩" else "按个人最佳击倒数排名"
+                    result || s.online -> "线上暂无成绩，显示本机记录"
+                    else -> "每种模式保留最佳五局"
+                }
+                text(note,606,399,20,sky)
                 box(0,424,960,64,Color(0xff15242e))
                 text(s.message.ifEmpty { "瞄准模式扣扳机  ·  单枪用开局手" },28,465,22,paper)
                 text("A / X  换榜",469,465,21,sky,true)
-                text(if(s.online) "握把键  关闭联网" else "握把键  匿名联网打榜",692,465,21,pale,true)
+                text(if(s.online) "握把键  关闭上传" else "握把键  开启匿名打榜",692,465,21,pale,true)
             }
         }
     }

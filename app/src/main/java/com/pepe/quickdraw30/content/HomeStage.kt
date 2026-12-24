@@ -37,6 +37,7 @@ private val zero=V(0f,0f,0f)
 private val front=V(0f,0f,-1f)
 private val panelPos=V(0f,.015f,-2.55f)
 private const val PANEL=1.96f
+private const val REPORT_SCALE=1.23f
 
 @Composable
 fun HomeStage() {
@@ -94,13 +95,19 @@ private class Weapon(parent:Entity,side:Int,model:(String)->Entity) {
     }
 }
 
-private class Debris(val old:Entity,val sparks:Entity,val brass:Entity) {
+private class Debris(item:(String)->Entity) {
+    private val old=item("fallen")
+    private val sparks=item("sparks")
+    private val brass=item("case")
+    private val white=item("white")
+    private val plus=item("reward")
+    private val marker=item("marker")
     var at=-5000L
     var plate:Plate?=null
     var impact=zero
     var origin=zero
     var speed=zero
-    init { old.enabled=false; sparks.enabled=false; brass.enabled=false }
+    init { listOf(old,sparks,brass,white,plus,marker).forEach { it.enabled=false } }
     fun start(now:Long,side:Int,w:Weapon,c:Contact) {
         at=now
         plate=c.plate
@@ -112,14 +119,31 @@ private class Debris(val old:Entity,val sparks:Entity,val brass:Entity) {
         if (at<0) return
         val t=(now-at)*.001f
         val a=plate
-        old.show(a!=null && t<.24f)
-        if(a!=null && t<.24f) {
-            val angle=-.38f-1.30f*(t/.24f).pow(.72f)
-            val q=pitch(angle)
-            old.place(a.pos+V(0f,-.50f,-.043f)+q.turn(V(0f,.50f,0f)),q)
+        // Only the detached plate reacts. The playable replacement is already live.
+        white.show(a!=null && t<.063f)
+        old.show(a!=null && t>=.063f && t<.31f)
+        plus.show(a!=null && t<.55f)
+        marker.show(a!=null && t<.165f)
+        if(a!=null) {
+            if(t<.31f) {
+                val u=t/.31f
+                val kick=1-exp(-32f*t)
+                val angle=-.36f*kick-1.32f*u*u
+                val twist=(impact.x-a.pos.x)*sin(PI.toFloat()*u)*.56f
+                val q=pitch(angle)*Quat(Vector3(0f,1f,0f),twist)
+                val pivot=a.pos+V(0f,-.50f,-.08f*kick)
+                (if(t<.063f) white else old).place(pivot+q.turn(V(0f,.50f,0f)),q)
+            }
+            if(t<.165f)marker.place(impact+V(0f,0f,.075f),null,1.34f-t*5.2f)
+            if(t<.55f) {
+                val pop=.68f+.5f*sin(min(t/.10f,1f)*1.57f)
+                val shrink=((.55f-t)/.16f).coerceIn(0f,1f)
+                val rise=.22f+.56f*(1-exp(-5*t))+.42f*t
+                plus.place(a.pos+V(.05f, rise, .24f),null,pop*shrink*(-a.pos.z/5.5f))
+            }
         }
-        sparks.show(t<.125f)
-        if(t<.125f)sparks.place(impact+V(0f,0f,.038f),null,(if(a!=null)1f else .42f)*(.25f+t*9))
+        sparks.show(t<.17f)
+        if(t<.17f)sparks.place(impact+V(0f,-2.8f*t*t,.046f),null,(if(a!=null)1.4f else .33f)*(.32f+t*8))
         brass.show(t<.65f)
         if(t<.65f)brass.place(origin+speed*t+V(0f,-4.905f*t*t,0f),pitch(t*39))
         else at=-1
@@ -173,13 +197,13 @@ private class Range(
         hmd.start()
         provider.addControllerActionListener(listener)
         provider.start()
-        val names=listOf("plate","fallen","stand","frame","slide","red","blue","reddot","bluedot","case","sparks","flare","smoke")
+        val names=listOf("plate","fallen","white","reward","marker","stand","frame","slide","red","blue","reddot","bluedot","case","sparks","flare","smoke")
         root.addChild(Entity.loadSuspend("asset://hall.glb"))
         for(name in names) catalog[name]=Entity.loadSuspend("asset://"+name+".glb")
         guns=Array(2){Weapon(root,it,::model)}
         bodies=Array(4){item("plate")}
         stands=Array(4){item("stand")}
-        debris=Array(16){Debris(item("fallen"),item("sparks"),item("case"))}
+        debris=Array(16){Debris(::item)}
         refresh()
         initTime=SystemClock.elapsedRealtime()
         actions.clear()
@@ -187,7 +211,7 @@ private class Range(
     }
     private fun refresh() {
         board=scores.rows(Mode.entries[page])
-        scores.read(Mode.entries[page])
+        scores.read(Mode.entries[page],game.phase==Phase.RESULT)
         best=scores.best(game.mode)
     }
     private fun syncTargets() {
@@ -209,12 +233,14 @@ private class Range(
         noticeUntil=0L
     }
     private fun select(v:V):Int {
-        val x=480+v.x*960/PANEL
-        val y=244-(v.y-panelPos.y)*960/PANEL
+        val width=panelWidth()
+        val x=480+v.x*960/width
+        val y=244-(v.y-panelPos.y)*960/width
         if (y !in 295f..406f) return -1
         return when(x) { in 32f..283f->0; in 284f..535f->1; else->-1 }
     }
     private fun menu()=game.phase==Phase.READY || game.phase==Phase.RESULT
+    private fun panelWidth()=if(game.phase==Phase.RESULT) PANEL*REPORT_SCALE else PANEL
     private fun readyForClick(now:Long)=game.phase!=Phase.RESULT || now-game.start-Match.DURATION>900L
 
     fun frame(now:Long) {
@@ -241,6 +267,7 @@ private class Range(
                     audio.stop();audio.tick(.65f)
                     newBest=game.hits>scores.best(game.mode)
                     if(!BuildConfig.SHOWCASE) scores.save(game.mode,game.record)
+                    else scores.read(game.mode,true)
                     best=if(BuildConfig.SHOWCASE) game.hits else scores.best(game.mode)
                     board=if(BuildConfig.SHOWCASE) listOf("演示|"+game.hits) else scores.rows(game.mode)
                 }
@@ -302,7 +329,7 @@ private class Range(
                 val t=w.ray.atZ(panelPos.z)
                 if(t<dist) {
                     val aim=w.ray.point(t)
-                    if(abs(aim.x)<PANEL/2 && abs(aim.y-panelPos.y)<.498f) {
+                    if(abs(aim.x)<panelWidth()/2 && abs(aim.y-panelPos.y)<panelWidth()*244/960) {
                         dist=t
                         clicks[i]=select(aim)
                         if(clicks[i]>=0)hover=clicks[i]
@@ -315,7 +342,7 @@ private class Range(
                     w.aim(now,pose)
                     dist=game.trace(w.ray).distance
                     if(c.plate!=null) lastHit=now
-                    audio.shot(i,c.plate!=null)
+                    audio.shot(i,c.plate)
                     if(!BuildConfig.SHOWCASE) haptics.feedback(
                         HandControllerHapticType.custom(if(c.plate!=null)220 else 174,142,43),
                         if(i==0)HandController.Left else HandController.Right)
@@ -336,17 +363,25 @@ private class Range(
         val t=((elapsed-Match.DURATION)/800f).coerceIn(0f,1f)
         val ease=1-(1-t).pow(3)
         val result=game.phase==Phase.RESULT
-        if(result) screen.place(panelPos+V(0f,-.18f*(1-ease),0f),null,scale*(.78f+.22f*ease))
+        if(result) screen.place(panelPos+V(0f,-.18f*(1-ease),0f),null,scale*REPORT_SCALE*(.78f+.22f*ease))
         else if(game.phase==Phase.LIVE) screen.place(V(0f,.79f,-3.12f),null,scale*.9f)
         else screen.place(panelPos,null,scale)
-        if(scores.online)board=scores.rows(Mode.entries[page])
-        display=Display(game.phase,game.mode,game.record,tenths,hover,(game.hits*ease).roundToInt(),page,board,
-            (if(scores.online)"线上" else "本机")+"  /  "+Mode.entries[page].title,best,if(result)newBest else now-lastHit<120,scores.tag,
+        val ranking=scores.standings(Mode.entries[page])
+        val publicView=result || scores.online
+        val showGlobal=publicView && ranking.entries.isNotEmpty()
+        val entries=if(showGlobal) ranking.entries else board
+        val caption=when {
+            publicView && ranking.note.isNotEmpty() -> ranking.note
+            showGlobal -> "线上"
+            else -> "本机"
+        }
+        display=Display(game.phase,game.mode,game.record,tenths,hover,(game.hits*ease).roundToInt(),page,entries,
+            Mode.entries[page].title+"排行榜",best,if(result)newBest else now-lastHit<120,scores.tag,
             when {
                 now<noticeUntil -> "双枪需要同时连接左右手柄"
                 data?.left==null && data?.right==null && !BuildConfig.SHOWCASE -> "请连接手柄，瞄准模式扣扳机"
                 else -> ""
-            }, if(scores.online) scores.status else "",scores.online)
+            }, caption,scores.online,showGlobal)
     }
     fun close() {
         provider.removeControllerActionListener(listener)

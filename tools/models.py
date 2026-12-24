@@ -114,6 +114,9 @@ def plate():
     fallen=Model()
     fallen.prism('364147',(0,0,-.019),[((x-256)/800,(424-y)/800) for x,y in pts],.038,front='26323a')
     fallen.write('fallen')
+    white=Model()
+    white.prism('ffffff',(0,0,-.018),[((x-256)/800,(424-y)/800) for x,y in pts],.040)
+    white.write('white')
     m=Model();m.box('11191b',(0,-.5,0),(.07,1,.068));m.box('444f51',(.03,-.5,.03),(.012,1,.014))
     m.box('222b30',(0,-.986,0),(.42,.028,.32));m.box('0d1518',(0,-.965,0),(.31,.022,.22))
     m.write('stand')
@@ -293,6 +296,22 @@ def pistol():
     m.panel(m.mat('stamp',pic=mark),(-.0141,.06,-.061),.043,.007,rot(1,-pi/2))
     m.write('slide')
 def effects():
+    m=Model()
+    im=Image.new('RGBA',(384,240),(0,0,0,0))
+    d=ImageDraw.Draw(im)
+    d.polygon([(50,44),(358,44),(319,204),(12,204)],fill='#0b141df5')
+    d.polygon([(40,44),(57,44),(20,204),(3,204)],fill='#ff6426')
+    d.polygon([(346,46),(373,46),(334,204),(307,204)],fill='#ff6426')
+    d.rectangle((79,106,175,134),fill='#ff712f')
+    d.rectangle((113,72,141,168),fill='#ff712f')
+    label(d,(237,110),'1',169,'#fffff6')
+    m.panel(m.mat('reward',pic=im),(0,0,0),.41,.256)
+    m.write('reward')
+    m=Model()
+    for i in range(4):
+        angle=pi*(i*.5+.25)
+        m.box('ffffff',(.10*cos(angle),.10*sin(angle),0),(.107,.022,.009),rot(2,angle))
+    m.write('marker')
     for name,c in [('red','ff361b'),('blue','29ebff')]:
         m=Model();m.box(m.mat('line',c,alpha=.74),(0,0,-.5),(.002,.002,1));m.write(name)
         m=Model();m.cyl(c,(0,0,0),.022,.012);m.cyl('fffbee',(0,0,.008),.012,.01);m.write(name+'dot')
@@ -303,7 +322,7 @@ def effects():
             t=i*2*pi/num
             w=rng.uniform(.18,.82)*span
             a=np.array([sin(t),cos(t),rng.uniform(-.35,.35)])*w
-            b=np.array([cos(t),-sin(t),0])*(.009 if name=='flare' else .004)
+            b=np.array([cos(t),-sin(t),0])*(.009 if name=='flare' else .009)
             p=a*.08 if name=='flare' else a*.77
             m.face(['ff6616','ffb530','fffae3'][i%3],[p-b,p+b,a])
         if name=='flare':
